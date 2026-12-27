@@ -6,18 +6,19 @@ the GitHub Actions runner to Tailscale and posts issue details to a t3 webhook.
 ## Caller workflow
 
 Add this caller workflow under `.github/workflows/` in the repository whose issues
-should trigger t3. It runs when `joshrnoll` opens an issue authored by `joshrnoll`.
+should trigger t3. This example runs when `joshrnoll` adds the `t3` label to an issue.
+Remove and re-add the label to trigger another run.
 
 ```yaml
-name: Trigger t3 on issue opened
+name: Trigger t3 when an issue receives the t3 label
 
 on:
   issues:
-    types: [opened]
+    types: [labeled]
 
 jobs:
   trigger-t3:
-    if: github.actor == 'joshrnoll' && github.event.issue.user.login == 'joshrnoll'
+    if: github.actor == 'joshrnoll' && github.event.label.name == 't3'
     permissions:
       contents: read
       issues: read
@@ -51,22 +52,26 @@ tailnet access to the webhook host and must be able to ping `hermes_host`.
 
 ## Security gate
 
-The reusable job runs only when both the GitHub event actor and the issue
-author are `joshrnoll`. The caller example applies the same check before
-invoking the reusable workflow. If either check fails, the job is skipped.
+The reusable job requires `joshrnoll` as the event actor. For `labeled` events,
+Josh can label issues from any author. For `opened` events, the issue author
+must also be `joshrnoll`. The caller example filters for the `t3` label.
 
 ## Webhook request
 
 The workflow sends a POST with `Content-Type: application/json` and
-`Idempotency-Key: github-issue:<owner/name>#<issue.number>:<action>`.
-The key stays the same across retries for the same repository, issue, and
-action. The `delivery` field combines the GitHub Actions run ID and run attempt.
+`Idempotency-Key: github-issue:<owner/name>#<issue.number>:<action>:<github.run_id>`.
+The key stays the same across reruns of the same GitHub Actions run. Re-adding
+the label creates a new run with a new key. The `delivery` field combines the
+run ID and run attempt. The top-level `label` is the label added by the event
+or JSON `null` when the event supplies no label. The `issue.labels` array lists
+all labels on the issue.
 An issue with no body is sent with an empty string.
 
 ```json
 {
   "event": "github.issue",
-  "action": "opened",
+  "action": "labeled",
+  "label": "t3",
   "delivery": "123456789-1",
   "repository": {
     "full_name": "joshrnoll/example",
@@ -81,7 +86,7 @@ An issue with no body is sent with an empty string.
     "body": "Issue description",
     "html_url": "https://github.com/joshrnoll/example/issues/42",
     "author": "joshrnoll",
-    "labels": ["triage"]
+    "labels": ["triage", "t3"]
   },
   "project": "joshrnoll/example"
 }
