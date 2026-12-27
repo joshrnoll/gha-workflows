@@ -1,0 +1,125 @@
+name: Trigger t3 workflow on issue
+
+'on':
+  workflow_call:
+    inputs:
+      t3_project:
+        type: string
+        required: false
+        default: ""
+        description: "t3 project identifier; defaults to github.repository"
+      hermes_host:
+        type: string
+        required: false
+        default: "hermes.mink-pirate.ts.net"
+        description: "Tailscale hostname to ping after connecting"
+    secrets:
+      TS_AUTHKEY:
+        required: true
+        description: "Reusable, ephemeral, pre-approved Tailscale auth key"
+      T3_WEBHOOK_URL:
+        required: true
+        description: "Full t3 workflow webhook URL including secret token path"
+
+permissions:
+  contents: read
+  issues: read
+
+jobs:
+  trigger-t3:
+    runs-on: ubuntu-latest
+    if: github.actor == 'joshrnoll' && github.event.issue.user.login == 'joshrnoll'
+    steps:
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v4.4.0
+        with:
+          authkey: ${{ secrets.TS_AUTHKEY }}
+          ping: ${{ inputs.hermes_host }}
+
+      - name: Trigger t3 workflow
+        shell: bash
+        env:
+          T3_WEBHOOK_URL: ${{ secrets.T3_WEBHOOK_URL }}
+          ISSUE_ACTION: ${{ github.event.action }}
+          DELIVERY: ${{ github.run_id }}-${{ github.run_attempt }}
+          REPO_FULL_NAME: ${{ github.repository }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          REPO_NAME: ${{ github.event.repository.name }}
+          REPO_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          REPO_HTML_URL: ${{ github.event.repository.html_url }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          ISSUE_HTML_URL: ${{ github.event.issue.html_url }}
+          ISSUE_AUTHOR: ${{ github.event.issue.user.login }}
+          ISSUE_LABELS_JSON: ${{ toJSON(github.event.issue.labels.*.name) }}
+          T3_PROJECT: ${{ inputs.t3_project || github.repository }}
+        run: |
+          if [[ -z "$T3_WEBHOOK_URL" ]]; then
+            echo "T3_WEBHOOK_URL is empty." >&2
+            exit 1
+          fi
+
+          payload=$(jq -n \
+            --arg action "$ISSUE_ACTION" \
+            --arg delivery "$DELIVERY" \
+            --arg repo_full_name "$REPO_FULL_NAME" \
+            --arg repo_owner "$REPO_OWNER" \
+            --arg repo_name "$REPO_NAME" \
+            --arg repo_default_branch "$REPO_DEFAULT_BRANCH" \
+            --arg repo_html_url "$REPO_HTML_URL" \
+            --argjson issue_number "$ISSUE_NUMBER" \
+            --arg issue_title "$ISSUE_TITLE" \
+            --arg issue_body "$ISSUE_BODY" \
+            --arg issue_html_url "$ISSUE_HTML_URL" \
+            --arg issue_author "$ISSUE_AUTHOR" \
+            --argjson issue_labels "$ISSUE_LABELS_JSON" \
+            --arg project "$T3_PROJECT" \
+            '{
+              event: "github.issue",
+              action: $action,
+              delivery: $delivery,
+              repository: {
+                full_name: $repo_full_name,
+                owner: $repo_owner,
+                name: $repo_name,
+                default_branch: $repo_default_branch,
+                html_url: $repo_html_url
+              },
+              issue: {
+                number: $issue_number,
+                title: $issue_title,
+                body: $issue_body,
+                html_url: $issue_html_url,
+                author: $issue_author,
+                labels: $issue_labels
+              },
+              project: $project
+            }')
+
+          response_file=$(mktemp)
+          trap 'rm -f "$response_file"' EXIT
+
+          # Suppress curl diagnostics because they can include the secret URL.
+          if http_status=$(curl --disable --silent --max-time 30 \
+            --request POST \
+            --header 'Content-Type: application/json' \
+            --header "Idempotency-Key: github-issue:${REPO_FULL_NAME}#${ISSUE_NUMBER}:${ISSUE_ACTION}" \
+            --data-binary "$payload" \
+            --output "$response_file" \
+            --write-out '%{http_code}' \
+            --url "$T3_WEBHOOK_URL"); then
+            case "$http_status" in
+              200|201|202) exit 0 ;;
+            esac
+          else
+            curl_status=$?
+            printf 't3 webhook request failed (curl exit %s).\n' "$curl_status" >&2
+            exit 1
+          fi
+
+          printf 't3 webhook returned HTTP %s. Response body:\n' "$http_status" >&2
+          response_body=$(cat "$response_file")
+          response_body=${response_body//"$T3_WEBHOOK_URL"/[redacted]}
+          printf '%s\n' "$response_body" | sed 's/^/  | /' >&2
+          exit 1
