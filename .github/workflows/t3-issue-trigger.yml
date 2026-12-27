@@ -28,7 +28,7 @@ permissions:
 jobs:
   trigger-t3:
     runs-on: ubuntu-latest
-    if: github.actor == 'joshrnoll' && github.event.issue.user.login == 'joshrnoll'
+    if: github.actor == 'joshrnoll' && (github.event.action == 'labeled' || github.event.issue.user.login == 'joshrnoll')
     steps:
       - name: Connect to Tailscale
         uses: tailscale/github-action@v4.4.0
@@ -41,6 +41,7 @@ jobs:
         env:
           T3_WEBHOOK_URL: ${{ secrets.T3_WEBHOOK_URL }}
           ISSUE_ACTION: ${{ github.event.action }}
+          EVENT_LABEL: ${{ github.event.label.name }}
           DELIVERY: ${{ github.run_id }}-${{ github.run_attempt }}
           REPO_FULL_NAME: ${{ github.repository }}
           REPO_OWNER: ${{ github.repository_owner }}
@@ -62,6 +63,7 @@ jobs:
 
           payload=$(jq -n \
             --arg action "$ISSUE_ACTION" \
+            --arg event_label "$EVENT_LABEL" \
             --arg delivery "$DELIVERY" \
             --arg repo_full_name "$REPO_FULL_NAME" \
             --arg repo_owner "$REPO_OWNER" \
@@ -78,6 +80,7 @@ jobs:
             '{
               event: "github.issue",
               action: $action,
+              label: (if ($event_label | length) > 0 then $event_label else null end),
               delivery: $delivery,
               repository: {
                 full_name: $repo_full_name,
@@ -104,7 +107,7 @@ jobs:
           if http_status=$(curl --disable --silent --max-time 30 \
             --request POST \
             --header 'Content-Type: application/json' \
-            --header "Idempotency-Key: github-issue:${REPO_FULL_NAME}#${ISSUE_NUMBER}:${ISSUE_ACTION}" \
+            --header "Idempotency-Key: github-issue:${REPO_FULL_NAME}#${ISSUE_NUMBER}:${ISSUE_ACTION}:${GITHUB_RUN_ID}" \
             --data-binary "$payload" \
             --output "$response_file" \
             --write-out '%{http_code}' \
